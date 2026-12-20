@@ -1,32 +1,20 @@
 #import,dir "..";
 
-my_window: Window_Type;
-window_width  : s32 = 1920;
-window_height : s32 = 1080;
-
 KB :: 1024;
 MB :: 1024 * KB;
 GB :: 1024 * MB;
 MAX_FILE_SIZE :: 100*MB;
 
+UI_SCALE_MIN :: 0.5;
+UI_SCALE_MAX :: 4.0;
+
+FOOTER_BASE_PX :: 24;
+
 PROJECT_FILE :: "explorer.pex";
 TIP_FAIL :: "Failed to decode";
 
-current_time: float64;
-last\  _time: float64;
-
-
-current_theme: s32 = xx Default_Themes.Default;
-my_theme: Overall_Theme;  // This gets filled out by calling the Theme_Proc for current_theme.
-THEME_NAMES : [THEME_COUNT] string : .[
-    "Default",
-    "Grayscale",
-    "Bentonite",
-    "Nimbus",
-    "Blood Vampire",
-    "Freddie Freeloader",
-    "HIGH CONTRAST"
-];
+DEFAULT_INCLUDES :: string.["", "/usr/include"];
+BROWSE_ITEM :: "<select file>";
 
 FileType :: enum {
     AUTO;
@@ -34,7 +22,7 @@ FileType :: enum {
     BYTES;
 }
 
-FileBytes :: struct {
+FileData :: struct {
     file_path: string;
     bytes: []u8;
 }
@@ -45,15 +33,47 @@ FileProto :: struct {
     set: ProtoFileSet;  // The processed set of proto files (after imports)
 }
 
-file_bytes: [..]FileBytes;
-file_protos: [..]FileProto;
+current_theme: s32 = xx Default_Themes.Default;
+theme: Overall_Theme;  // This gets filled out by calling the Theme_Proc for current_theme.
+THEME_NAMES : [THEME_COUNT] string : .[
+    "Default",
+    "Grayscale",
+    "Bentonite",
+    "Nimbus",
+    "Blood Vampire",
+    "Freddie Freeloader",
+    "HIGH CONTRAST"
+];
+
+
+
+my_window: Window_Type;
+window_width  : s32 = 1920;
+window_height : s32 = 1080;
+
+current_time: float64;
+last_time: float64;
+ui_scale: float = 1.0;
+next_ui_scale: float = 1.0;
+working_ui_scale: float = 1.0;
+
+
+list_binary: [..]FileData;
+list_proto: [..]FileProto;
 search_directories: [..]string;
 saved_tooltips: [..]Rect;
-selected_file_bytes: s32;
 colour_index := 0;
 
+selected_binary_int: s32;
+selected_proto_int: s32;
+selected_proto_definition_int: s32;
+modified_project: bool;
+
 main :: () {
-    array_add(*search_directories, "", "/usr/include");
+    context.print_style.default_format_struct.use_long_form_if_more_than_this_many_members = 0;
+    context.print_style.default_format_struct.use_newlines_if_long_form = true;
+
+    array_add(*search_directories, ..DEFAULT_INCLUDES);
 
     #if OS == .WINDOWS {
         Windows :: #import "Windows";
@@ -69,7 +89,7 @@ main :: () {
     }
 
     WANTED_MSAA :: 8;
-    my_window = create_window(window_width, window_height, "A Window", wanted_msaa = WANTED_MSAA);
+    my_window = create_window(window_width, window_height, "Protobuf Explorer", wanted_msaa = WANTED_MSAA);
     msaa := Simp.prepare_window(my_window, wanted_msaa = WANTED_MSAA);
     log("Wanted MSAA: %\nChosen MSAA: %", WANTED_MSAA, msaa);
 
@@ -91,10 +111,10 @@ main :: () {
     window_width, window_height = Simp.get_render_dimensions(my_window);
 
     Simp.set_render_target(my_window, .LEFT_HANDED);
-    my_init_fonts();
+    init_fonts();
     ui_init();
 
-    load_project("explorer.pex");
+    load_project(PROJECT_FILE);
 
     quit := false;
     while !quit {
@@ -109,12 +129,8 @@ main :: () {
             Simp.update_window(it.window);  // Simp will do nothing if it doesn't care about this window.
 
             if it.window == my_window {
-                should_reinit := (it.width != window_width) || (it.height != window_height);
-
                 window_width  = it.width;
                 window_height = it.height;
-
-                if should_reinit my_init_fonts();  // Resize the font for the new window size.
             }
         }
 
@@ -135,22 +151,19 @@ main :: () {
 
               case .DRAG_AND_DROP_FILES;
                 for event.files input_file(it);
-
-                // :AndroidLifeCycle :AndroidWindowSurfaceRecreation
-              // case .WINDOW;
-              //   if event.window_event_type == {
-              //     case .MOVED_TO_BACKGROUND;
-              //       Simp.disable_window(event.window);
-              //       my_window = WT.INVALID_WINDOW;
-              //
-              //     case .MOVED_TO_FOREGROUND;
-              //       Simp.enable_window(event.window);
-              //       my_window = event.window;
             }
         }
 
         draw_one_frame();
 
+        if next_ui_scale != ui_scale {
+            ui_scale = next_ui_scale;
+            init_fonts();
+        }
+        if modified_project {
+            save_project(PROJECT_FILE);
+            modified_project = false;
+        }
         sleep_milliseconds(10);
         reset_temporary_storage();
         colour_index = 0;
@@ -158,101 +171,210 @@ main :: () {
     }
 }
 
+padx :: () -> float { return 8 * ui_scale; }
+pady :: () -> float { return 4 * ui_scale; }
+
 draw_one_frame :: () {
-    proc := default_theme_procs[current_theme];
-    my_theme = proc();
-    my_theme.font = my_font;
-    set_default_theme(my_theme);  // Just in case we don't explicitly pass themes sometimes...!
+    theme_proc := default_theme_procs[current_theme];
+    theme = theme_proc();
+    theme.font = my_font;
+    theme.label_theme.font = my_font;
+    theme.slider_theme.spinbox_button_width = 0.6;
+    set_default_theme(theme);
     colour_index = 0;
 
-    bg_col := my_theme.background_color;
+    w, h: float;
+
+    bg_col := theme.background_color;
     Simp.clear_render_target(bg_col.x, bg_col.y, bg_col.z, 1);
 
     x, y, width, height := get_dimensions(my_window, true);
     ui_per_frame_update(my_window, width, height, current_time);
 
-    sb: String_Builder; init_string_builder(*sb,, temp);
     r: Rect;
-    // 'k' is some resolution-adjusting unit of distance. Right now it is
-    // 1/10 of the screen height, so, 108 pixels at 1920x1080.
-    k := window_height * .1;
 
-    add_new_input_files := false;
-    choices: [..]string;
-    defer array_reset(*choices);
-
-    // Draw the title:
-    label_theme := my_theme.label_theme;
-    label_theme.font       = my_font;
+    // Draw the title
     label_height := my_font.character_height*1.5;
     r = get_rect(0, 0, xx window_width, label_height);
-    label(r, "Protobuf Explorer", *label_theme);
+    label(r, "Protobuf Explorer", *theme.label_theme);
+    r.y += r.h + pady();
 
-    // Select a protobuf bytes buffer
-    r = get_rect(0, label_height, xx window_width, k*0.25);
-    for file_bytes array_add(*choices, it.file_path,, temp);
-    changed, state := dropdown(r, choices, *selected_file_bytes);
-    if choices.count == 0 && state.open && state.open_t < 0.1 {
-        add_new_input_files = true;
-    }
+    remaining_space := get_rect(0, r.y, xx window_width, window_height - r.y);
+    remaining_space=, request_input_files: = draw_file_selection(remaining_space);
 
+    bottom_row_height_padded := ui_scale * FOOTER_BASE_PX + pady()*2;
+    bounds_footer := get_rect(0, window_height - bottom_row_height_padded, xx window_width, bottom_row_height_padded);
 
-    // Add a new file to load
-    button_theme := my_theme.button_theme;
-    button_theme.font = my_font;
-    button_theme.enable_variable_frame_thickness = true;
-    r = get_rect(k*0.5, 1*k, 3*k, my_font.character_height*1.5);
-    button_theme.label_theme.alignment = .Center;
-    if button(r, "Add File", *button_theme) || add_new_input_files {
+    bounds_decode: Rect;
+    bounds_decode = get_rect(padx(), remaining_space.y, window_width - 2*padx(), window_height - bottom_row_height_padded - r.y);
+    draw_decode(bounds_decode);
+    draw_footer(bounds_footer);
+    draw_tooltip();
+
+    if request_input_files {
         files := select_files();
         for file : files {
             input_file(file);
         }
     }
 
-    r.x += r.w * 1.1;
-    if button(r, "Save Project", *button_theme) {
-        save_project(PROJECT_FILE);
-    }
-
-    // The current hex dump of the protobuf message
-    label_theme.alignment_pad_ems = 0;
-    label_theme.alignment = Text_Alignment.Left;
-    r = get_rect(k*0.5, 1.8*k, width-2*k, my_font.character_height*1.5);
-    reset(*sb);
-    if selected_file_bytes >= 0 && selected_file_bytes < file_bytes.count {
-        selected : *FileBytes = *file_bytes[selected_file_bytes];
-
-        filename := path_filename(selected.file_path);
-        label(r, filename, *label_theme);
-
-        r.y += r.h;
-        label_theme.font = smol_font;
-        r.h = smol_font.character_height*1.5;
-        label(r, tprint("Full path: %  (% bytes)", selected.file_path, selected.bytes.count), *label_theme);
-        r.y += r.h;
-
-        // debugging
-            label(r, to_hex(selected.bytes), *label_theme);
-            r.y += r.h;
-
-        decompose(selected.bytes, *r);
-    }
-
-    // Draw tooltip
-    tooltip := get_active_tooltip();
-    if tooltip.text {
-        r = saved_tooltips[tooltip.int_data];
-        r.y += r.h;
-        r.w = 1000;
-        label(r, tooltip.text, *label_theme);
-    }
-
-    draw_popups();
-
     // ----- end
+    draw_popups();
     Simp.immediate_flush();
     Simp.swap_buffers(my_window);
+}
+
+
+draw_file_selection :: (max_bounds: Rect) -> remaining: Rect, requested_input: bool {
+    requested_input_files := false;
+    //// Select a binary file to load (or drag and drop it instead)
+    // label
+    r := max_bounds;
+    w, h: float;
+
+    r.x = max_bounds.x + padx();
+    w = xx Simp.prepare_text(my_font, "Protobuf binary file");
+    r = get_rect(r.x, r.y, w, xx my_font.character_height);
+    label_from_prepared_text(r, my_font, *theme.label_theme);
+
+    // dropdown
+    dropdown_choices: [..]string;
+    dropdown_choices.allocator = temp;
+
+    // Select a protobuf bytes buffer
+    r.x += r.w + padx();
+    r.w = window_width - r.x - padx();
+    dropdown_choices.count = 0;
+    array_add(*dropdown_choices, BROWSE_ITEM);
+    for list_binary array_add(*dropdown_choices, it.file_path);
+    changed, state := dropdown(r, array_copy(dropdown_choices,, temp), *selected_binary_int);
+    modified_project ||= changed;
+    if (changed && state.original_value == 0) || (state.open && dropdown_choices.count == 1) {
+        requested_input_files = true;
+    }
+    r.y += r.h + pady();
+    ////
+
+    //// Select a .proto file to load (or drag and drop it instead)
+    // label
+    r.x = max_bounds.x + padx();
+    w = xx Simp.prepare_text(my_font, "Decoder .proto file");
+    r = get_rect(r.x, r.y, w, xx my_font.character_height);
+    label_from_prepared_text(r, my_font, *theme.label_theme);
+
+    // dropdown
+    r.x += r.w + padx();
+    r.w = window_width - r.x - padx();
+    dropdown_choices.count = 0;
+    array_add(*dropdown_choices, BROWSE_ITEM);
+    for list_proto array_add(*dropdown_choices, it.file_path);
+    changed, state = dropdown(r, array_copy(dropdown_choices,, temp), *selected_proto_int);
+    modified_project ||= changed;
+    if (changed && state.original_value == 0) || (state.open && dropdown_choices.count == 1) {
+        requested_input_files = true;
+    }
+    r.y += r.h + pady();
+    ////
+
+    //// Select which message type of the proto file to use
+    // label
+    r.x = max_bounds.x + padx();
+    w = xx Simp.prepare_text(my_font, "Message Type");
+    r = get_rect(r.x, r.y, w, xx my_font.character_height);
+    label_from_prepared_text(r, my_font, *theme.label_theme);
+
+    // dropdown
+    r.x += r.w + padx();
+    r.w = window_width - r.x - padx();
+    dropdown_choices.count = 0;
+    selected_proto : *FileProto = get_selected_proto();
+    if selected_proto {
+        for definition: selected_proto.primary.definitions {
+            if definition.kind == .MESSAGE {
+                array_add(*dropdown_choices, definition.name);
+            }
+        }
+    } else {
+        array_add(*dropdown_choices, "-");
+    }
+    changed, state = dropdown(r, array_copy(dropdown_choices,, temp), *selected_proto_definition_int);
+    modified_project ||= changed;
+    r.y += r.h + pady();
+    ////
+
+    used_y := r.y - max_bounds.y;
+    remaining_space := max_bounds;
+    remaining_space.y += used_y;
+    remaining_space.h -= used_y;
+    return remaining_space, requested_input_files;
+}
+
+
+draw_tooltip :: () {
+    tooltip := get_active_tooltip();
+    if tooltip.text {
+        r := saved_tooltips[tooltip.int_data];
+        r.y += r.h;
+        r.w = 1000;
+        label_theme := theme.label_theme;
+        label_theme.alignment_pad_ems = 0;
+        label_theme.alignment = Text_Alignment.Left;
+        label_theme.font = smol_font;
+        r.w = xx Simp.prepare_text(smol_font, tooltip.text);
+        if r.w + r.x + padx() > xx window_width {
+            r.x = window_width - r.w - padx();
+        }
+        label_from_prepared_text(r, smol_font, *label_theme);
+    }
+}
+
+
+draw_decode :: (bounds: Rect) {
+    label_bounds := get_rect(bounds.x, bounds.y, bounds.w, xx my_font.character_height);
+    binary: *FileData = get_selected_binary();
+    if binary {
+        // File title
+        file_name := path_filename(binary.file_path);
+        decode_title := tprint("% (% bytes)", file_name, binary.bytes.count);
+        label(label_bounds, decode_title, *theme.label_theme);
+
+        r := label_bounds;
+        r.y += label_bounds.h + pady();
+
+        label_theme := theme.label_theme;
+        label_theme.font = smol_font;
+        label_theme.alignment_pad_ems = 0;
+        label_theme.alignment = Text_Alignment.Left;
+
+        // Raw hex
+        // label(r, to_hex(binary.bytes), *label_theme);
+        // r.y += r.h;
+
+        r.x = bounds.x;
+        decompose(binary.bytes, *r, get_selected_definition());
+    }
+}
+
+
+draw_footer :: (bounds: Rect) {
+    // Select zoom
+    w := ui_scale * 120;
+    h := ui_scale * FOOTER_BASE_PX;
+    r := get_rect(window_width - w - padx(), window_height - h - pady(), w, h);
+    _, entered := slider(r, *working_ui_scale, UI_SCALE_MIN, UI_SCALE_MAX, 0.05, *theme.slider_theme, "Zoom ");
+    if entered {
+        next_ui_scale = working_ui_scale;
+        modified_project = true;
+    }
+
+    // Select a theme
+    w = ui_scale * 120;
+    r.x -= padx() + w;
+    r = get_rect(r.x, r.y, w, h);
+    _, entered = slider(r, *current_theme, 0, THEME_COUNT-1, 1, *theme.slider_theme, "Theme ");
+    if entered {
+        modified_project = true;
+    }
 }
 
 decompose_draw :: (buf_used: []u8, start_position: *Rect, tooltip: string, wire_type: WireType) {
@@ -261,43 +383,58 @@ decompose_draw :: (buf_used: []u8, start_position: *Rect, tooltip: string, wire_
     text := to_hex(buf_used);
     width := Simp.prepare_text(smol_font, text);
     start_position.w = xx width;
+    if start_position.x + start_position.w > xx window_width {
+        start_position.x = padx();
+        start_position.y += smol_font.character_height * 3;
+    }
 
     colour := next_colour();
     register_tooltip(tooltip, start_position);
-    theme := my_theme.label_theme;
-    theme.alignment = .Center;
+    theme_override := theme.label_theme;
+    theme_override.alignment = .Center;
     // button(start_position, text, identifier=buf.count);
     rect_position := start_position.*;
     rect_position.x -= smol_font.em_width * 0.1;
-    rounded_rectangle(rect_position, my_theme.button_theme.rectangle_shape, colour, my_theme.button_theme.frame_color);
-    label_from_prepared_text(start_position, smol_font, *theme, do_scissor=false);
+    rounded_rectangle(rect_position, theme.button_theme.rectangle_shape, colour, theme.button_theme.frame_color);
+    label_from_prepared_text(start_position, smol_font, *theme_override, do_scissor=false);
     start_position.x += width;
 }
 
-decompose :: (bytes: []u8, start_position: *Rect) {
+decompose :: (bytes: []u8, start_position: *Rect, definition: *ProtoDefinition = null) {
     buf := bytes;
 
     atom: ProtobufAtom;
+    tip: string;
     for :protobuf_atoms atom, range : bytes {
+        field: *ProtoField;
         if atom.tag_ok {
-            tip := tprint("type(%) %, field number %", atom.wire_type.(int), atom.wire_type, atom.field_number);
+            tip = tprint("type(%) %, field number %", atom.wire_type.(int), atom.wire_type, atom.field_number);
+            if definition {
+                field = lookup_field(definition, atom.field_number);
+                if field {
+                    tip = tprint("%. Field: % (%)", tip, field.name, field.type_name);
+                }
+            }
             decompose_draw(atom.tag_view, start_position, tip, xx -1);
         }
         if atom.value_ok {
             if #complete atom.wire_type == {
                 case .LEN;
-                    tip := tprint("LEN %", atom.length);
+                    tip = tprint("LEN %", atom.length);
                     decompose_draw(atom.value_view, start_position, tip, atom.wire_type);
                     tip = tprint("LEN payload (length=%)", atom.length);
+                    if field && field.type == .STRING {
+                        tip = tprint("%: \"%\"", tip, atom.submessage.(string));
+                    }
                     decompose_draw(atom.submessage, start_position, tip, atom.wire_type);
                 case .VARINT;
-                    tip := tprint("VARINT value=%  (zigzag: %)", atom.varint, atom.varint_zigzag);
+                    tip = tprint("VARINT value=%  (zigzag: %)", atom.varint, atom.varint_zigzag);
                     decompose_draw(atom.value_view, start_position, tip, atom.wire_type);
                 case .I64;
-                    tip := tprint("I64 value=%  (float64: %)", atom.I64_int, atom.I64_float);
+                    tip = tprint("I64 value=%  (float64: %)", atom.I64_int, atom.I64_float);
                     decompose_draw(atom.value_view, start_position, tip, atom.wire_type);
                 case .I32;
-                    tip := tprint("I32 value=%  (float32: %)", atom.I32_int, atom.I32_float);
+                    tip = tprint("I32 value=%  (float32: %)", atom.I32_int, atom.I32_float);
                     decompose_draw(atom.value_view, start_position, tip, atom.wire_type);
                 case .SGROUP;
                 case .EGROUP;
@@ -308,6 +445,45 @@ decompose :: (bytes: []u8, start_position: *Rect) {
             decompose_draw(buf, start_position, TIP_FAIL, xx -1);
         }
     }
+}
+
+get_selected_binary :: () -> *FileData {
+    if selected_binary_int >= 1 && selected_binary_int <= list_binary.count {
+        return *list_binary[selected_binary_int - 1];
+    }
+    return null;
+}
+
+get_selected_proto :: () -> *FileProto {
+    if selected_proto_int >= 1 && selected_proto_int <= list_proto.count {
+        return *list_proto[selected_proto_int - 1];
+    }
+    return null;
+}
+
+get_selected_definition :: () -> *ProtoDefinition {
+    proto := get_selected_proto();
+    if proto && selected_proto_definition_int >= 0 && selected_proto_definition_int < proto.primary.definitions.count {
+        i := 0;
+        for* proto.primary.definitions {
+            if it.kind == .MESSAGE {
+                if i == selected_proto_definition_int {
+                    return it;
+                }
+                i += 1;
+            }
+        }
+    }
+    return null;
+}
+
+lookup_field :: (definition: *ProtoDefinition, field_number: int) -> *ProtoField {
+    for* definition.fields {
+        if it.field_number == field_number {
+            return it;
+        }
+    }
+    return null;
 }
 
 register_tooltip :: (text: string, object_position: Rect) {
@@ -326,8 +502,8 @@ next_colour :: () -> Vector4 {
     return result;
 }
 
-my_init_fonts :: () {
-    pixel_height := window_height / 24;
+init_fonts :: () {
+    pixel_height := cast(int, ui_scale * 24);
 
     font_bytes :: #run () -> []u8 {
         contents := read_entire_file("resources/OpenSans-BoldItalic.ttf");
@@ -336,7 +512,7 @@ my_init_fonts :: () {
     }();
 
     my_font = Simp.get_font_at_size(font_bytes, pixel_height);
-    smol_font = Simp.get_font_at_size(font_bytes, pixel_height/2);
+    smol_font = Simp.get_font_at_size(font_bytes, xx (pixel_height*.65));
     assert(my_font != null);
 }
 
@@ -387,8 +563,8 @@ input_file :: (path: string, file_type: FileType = .AUTO) -> bool {
         log("=== Input file -> proto. %\n", path);
 
         fp: *FileProto;
-        for* file_protos if it.file_path == path { fp = it; break; }
-        if !fp then fp = array_add(*file_protos);
+        for* list_proto if it.file_path == path { fp = it; break; }
+        if !fp then fp = array_add(*list_proto);
 
         free(fp.file_path);
         // @leak most of the memory of the existing one, if it was found
@@ -400,9 +576,9 @@ input_file :: (path: string, file_type: FileType = .AUTO) -> bool {
     } else {
         log("=== Input file -> bytes. %\n", path);
 
-        fb: *FileBytes;
-        for* file_bytes if it.file_path == path { fb = it; break; }
-        if !fb then fb = array_add(*file_bytes);
+        fb: *FileData;
+        for* list_binary if it.file_path == path { fb = it; break; }
+        if !fb then fb = array_add(*list_binary);
 
         free(fb.file_path);
         array_reset(*fb.bytes);
@@ -417,10 +593,14 @@ input_file :: (path: string, file_type: FileType = .AUTO) -> bool {
 save_project :: (path: string) -> bool {
     project: Project;
     project.theme = current_theme;
-    for file_bytes  array_add(*project.file_bytes, it.file_path);
-    for file_protos array_add(*project.file_protos, it.file_path);
+    project.ui_scale = ui_scale;
+    for list_binary  array_add(*project.file_bytes, it.file_path);
+    for list_proto array_add(*project.file_protos, it.file_path);
     array_add(*project.search_directories, ..search_directories);
-    project.selected_file_bytes = selected_file_bytes;
+    project.selected_file_bytes = selected_binary_int;
+    project.selected_proto = selected_proto_int;
+    definition := get_selected_definition();
+    project.selected_message = ifx definition then definition.name;
 
     // Not in temp, because it might be big... but it probably won't be really.
     bytes := Serialize(project);
@@ -453,13 +633,33 @@ load_project :: (path: string) -> bool {
 
     // Good to go!
     current_theme = project.theme;
-    selected_file_bytes = project.selected_file_bytes;
+    next_ui_scale = clamp(project.ui_scale, UI_SCALE_MIN, UI_SCALE_MAX);
+    working_ui_scale = next_ui_scale;
+    selected_binary_int = project.selected_file_bytes;
+    selected_proto_int = project.selected_proto;
     search_directories.count = 0;
-    file_bytes.count = 0;
-    file_protos.count = 0;
-    array_add(*search_directories, ..project.search_directories);
+    list_binary.count = 0;
+    list_proto.count = 0;
+    for project.search_directories {
+        array_add(*search_directories, copy_string(it)); // @leak
+    }
     for project.file_bytes   input_file(it, .BYTES);
     for project.file_protos  input_file(it, .PROTO);
+    if project.selected_message {
+        proto := get_selected_proto();
+        if proto {
+            i := 0;
+            for proto.primary.definitions {
+                if it.kind == .MESSAGE {
+                    if it.name == project.selected_message {
+                        selected_proto_definition_int = xx i;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+        }
+    }
 
     return ok;
 }
