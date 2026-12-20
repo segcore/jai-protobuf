@@ -5,8 +5,6 @@
 default_search_dirs :: string.["", "/usr/include"];
 program_name: string;
 
-SUPPORT_STDIN :: OS != .WINDOWS;
-
 usage :: () {
     print("Converts protobuf message descriptions to Jai source code.\n\n");
     print("Usage: % [options] [-f] files...\n", ifx program_name else "protoc-jai");
@@ -14,9 +12,6 @@ usage :: () {
     print("     -h | -help         Print this usage information\n");
     print("     -I {search_dir}    Add search directory. Can be used more than once.\n");
     print("     -o {output_file}   Set the output file path. If empty (default), write to stdout.\n");
-#if SUPPORT_STDIN {
-    print("     -                  Read from standard input, instead of from a file\n");
-}
     print("     files...           List the protobuf text files to convert to Jai code.\n");
 }
 
@@ -76,24 +71,6 @@ main :: () {
 
     ok: bool;
     set: ProtoFileSet;
-    #if SUPPORT_STDIN {
-        stdin_proto_file: ProtoFile;
-        for files {
-            if it == "-" {
-                #import "POSIX";
-                stdin_file := File.{stdin};
-                stdin_data := read_entire_file(stdin_file);
-
-                stdin_proto_file, ok = parse_proto_text(stdin_data, "-stdin-");
-                if !ok {
-                    print("Error: parsing standard input text failed\n", to_standard_error=true);
-                }
-                remove it;
-            }
-        }
-        add_proto_tree_file(*set, stdin_proto_file);
-        parse_proto_files_set(*set, ..stdin_proto_file.imports, search_dirs=search);
-    }
 
     parse_proto_files_set(*set, ..files, search_dirs=search);
 
