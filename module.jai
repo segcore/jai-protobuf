@@ -38,7 +38,7 @@ ProtobufAtom :: struct {
     // Buffer views of various parts of the message
     atom_view:  []u8; // The byte range which this atom succesfully consumed in total
     tag_view:   []u8; // Byte range of the tag (field_number + wire_type)
-    value_view: []u8; // Byte range of the value part
+    value_view: []u8; // Byte range of the value part (for LEN: the length bytes; excludes submessage)
 
     // tag information
     tag_ok: bool;

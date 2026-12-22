@@ -1,5 +1,7 @@
 #import,dir "..";
 
+DEBUG_MEMORY :: true;
+
 KB :: 1024;
 MB :: 1024 * KB;
 GB :: 1024 * MB;
@@ -72,6 +74,10 @@ modified_project: bool;
 main :: () {
     context.print_style.default_format_struct.use_long_form_if_more_than_this_many_members = 0;
     context.print_style.default_format_struct.use_newlines_if_long_form = true;
+    #if DEBUG_MEMORY {
+        UA :: #import "Unmapping_Allocator";
+        context.allocator = UA.get_unmapping_allocator();
+    }
 
     array_add(*search_directories, ..DEFAULT_INCLUDES);
 
@@ -244,6 +250,7 @@ draw_file_selection :: (max_bounds: Rect) -> remaining: Rect, requested_input: b
     // Select a protobuf bytes buffer
     r.x += r.w + padx();
     r.w = window_width - r.x - padx();
+    r = expand_y(r, 0.1*my_font.character_height);
     dropdown_choices.count = 0;
     array_add(*dropdown_choices, BROWSE_ITEM);
     for list_binary array_add(*dropdown_choices, it.file_path);
@@ -265,6 +272,7 @@ draw_file_selection :: (max_bounds: Rect) -> remaining: Rect, requested_input: b
     // dropdown
     r.x += r.w + padx();
     r.w = window_width - r.x - padx();
+    r = expand_y(r, 0.1*my_font.character_height);
     dropdown_choices.count = 0;
     array_add(*dropdown_choices, BROWSE_ITEM);
     for list_proto array_add(*dropdown_choices, it.file_path);
@@ -286,6 +294,7 @@ draw_file_selection :: (max_bounds: Rect) -> remaining: Rect, requested_input: b
     // dropdown
     r.x += r.w + padx();
     r.w = window_width - r.x - padx();
+    r = expand_y(r, 0.1*my_font.character_height);
     dropdown_choices.count = 0;
     selected_proto : *FileProto = get_selected_proto();
     if selected_proto {
@@ -350,8 +359,8 @@ draw_decode :: (bounds: Rect) {
         // label(r, to_hex(binary.bytes), *label_theme);
         // r.y += r.h;
 
-        r.x = bounds.x;
-        decompose(binary.bytes, *r, get_selected_definition());
+        _, main_bounds := cut_top(bounds, label_bounds.h);
+        decompose(binary.bytes, main_bounds, get_selected_definition());
     }
 }
 
@@ -377,73 +386,187 @@ draw_footer :: (bounds: Rect) {
     }
 }
 
-decompose_draw :: (buf_used: []u8, start_position: *Rect, tooltip: string, wire_type: WireType) {
-    if buf_used.count == 0 return;
 
-    text := to_hex(buf_used);
-    width := Simp.prepare_text(smol_font, text);
-    start_position.w = xx width;
-    if start_position.x + start_position.w > xx window_width {
-        start_position.x = padx();
-        start_position.y += smol_font.character_height * 3;
-    }
-
-    colour := next_colour();
-    register_tooltip(tooltip, start_position);
-    theme_override := theme.label_theme;
-    theme_override.alignment = .Center;
-    // button(start_position, text, identifier=buf.count);
-    rect_position := start_position.*;
-    rect_position.x -= smol_font.em_width * 0.1;
-    rounded_rectangle(rect_position, theme.button_theme.rectangle_shape, colour, theme.button_theme.frame_color);
-    label_from_prepared_text(start_position, smol_font, *theme_override, do_scissor=false);
-    start_position.x += width;
+draw_hex :: (bytes: []u8, location: Rect) -> Rect {
+    text := to_hex(bytes);
+    return draw_text(text, location, true);
 }
 
-decompose :: (bytes: []u8, start_position: *Rect, definition: *ProtoDefinition = null) {
+draw_text :: (text: string, location: Rect, hex: bool = false) -> used: Rect {
+    width := Simp.prepare_text(smol_font, text);
+
+    used := location;
+    used.w = xx width;
+    used.h = xx smol_font.character_height;
+
+    if hex {
+        // Coloured rectangle
+        colour := next_colour();
+        rect_position := used;
+        rect_position.x -= smol_font.em_width * 0.1;
+        rounded_rectangle(rect_position, theme.button_theme.rectangle_shape, colour, theme.button_theme.frame_color);
+    }
+
+    theme_override := theme.label_theme;
+    theme_override.alignment = .Center;
+    label_from_prepared_text(used, smol_font, *theme_override, do_scissor=false);
+
+    return used;
+}
+
+draw_tag :: (atom: ProtobufAtom, max_bounds: Rect, field: *ProtoField) -> used: Rect {
+    used: Rect;
+    total_used: Rect = get_rect(max_bounds.x, max_bounds.y, 0, 0);
+    remaining := max_bounds;
+
+    binary_wire_type := tprint("%", formatInt(atom.wire_type.(int), base=2, minimum_digits=3));
+    binary_field_number := tprint("%", formatInt(atom.field_number, base=2, minimum_digits=(atom.tag_view.count*8-3)));
+
+    used = draw_hex(atom.tag_view, remaining);
+    total_used = bound(total_used, used);
+    _, remaining = cut_top(remaining, used.h);
+
+    used = draw_text(tprint("% | %", binary_field_number, binary_wire_type), remaining);
+    total_used = bound(total_used, used);
+    _, remaining = cut_top(remaining, used.h);
+
+    used = draw_text(tprint("%: field %", binary_field_number, atom.field_number), remaining);
+    total_used = bound(total_used, used);
+    _, remaining = cut_top(remaining, used.h);
+
+    used = draw_text(tprint("%: wire type: %", binary_wire_type, atom.wire_type), remaining);
+    total_used = bound(total_used, used);
+    _, remaining = cut_top(remaining, used.h);
+
+    if field {
+        field_wire_type := wire_type_for(field.type);
+        type_match := field_wire_type == atom.wire_type || (atom.wire_type == .LEN && field.repeated);
+        if !type_match {
+            used = draw_text(tprint("*** Wire type mismatch. Expect % ***", field_wire_type), remaining);
+            total_used = bound(total_used, used);
+            _, remaining = cut_top(remaining, used.h);
+        }
+
+        sb: String_Builder;
+        append(*sb, "[");
+        append(*sb, field.*,, temp);
+        append(*sb, "]");
+
+        used = draw_text(builder_to_string(*sb), remaining);
+        total_used = bound(total_used, used);
+        _, remaining = cut_top(remaining, used.h);
+    }
+
+    return total_used;
+}
+
+draw_value :: (atom: ProtobufAtom, max_bounds: Rect, field: *ProtoField) -> used: Rect {
+    used: Rect;
+    total_used: Rect = get_rect(max_bounds.x, max_bounds.y, 0, 0);
+    remaining := max_bounds;
+
+    if #complete atom.wire_type == {
+        case .VARINT;
+            used = draw_hex(atom.value_view, remaining);
+            total_used = bound(total_used, used);
+            _, remaining = cut_top(remaining, used.h);
+
+            used = draw_text(tprint("%", atom.varint), remaining);
+            total_used = bound(total_used, used);
+            _, remaining = cut_top(remaining, used.h);
+
+            used = draw_text(tprint("% (zig-zag)", atom.varint_zigzag), remaining);
+            total_used = bound(total_used, used);
+            _, remaining = cut_top(remaining, used.h);
+        case .I64;
+            used = draw_hex(atom.value_view, remaining);
+            total_used = bound(total_used, used);
+            _, remaining = cut_top(remaining, used.h);
+
+            used = draw_text(tprint("int64: %", atom.I64_int), remaining);
+            total_used = bound(total_used, used);
+            _, remaining = cut_top(remaining, used.h);
+
+            used = draw_text(tprint("double: %", atom.I64_float), remaining);
+            total_used = bound(total_used, used);
+            _, remaining = cut_top(remaining, used.h);
+        case .I32;
+            used = draw_hex(atom.value_view, remaining);
+            total_used = bound(total_used, used);
+            _, remaining = cut_top(remaining, used.h);
+
+            used = draw_text(tprint("int32: %", atom.I32_int), remaining);
+            total_used = bound(total_used, used);
+            _, remaining = cut_top(remaining, used.h);
+
+            used = draw_text(tprint("float: %", atom.I32_float), remaining);
+            total_used = bound(total_used, used);
+            _, remaining = cut_top(remaining, used.h);
+        case .SGROUP; // nothing
+        case .EGROUP; // nothing
+        case .LEN;
+            used = draw_hex(atom.value_view, remaining);
+            total_used = bound(total_used, used);
+            _, remaining = cut_top(remaining, used.h);
+
+            used = draw_text(tprint("% bytes", atom.submessage.count), remaining);
+            total_used = bound(total_used, used);
+            _, remaining = cut_top(remaining, used.h);
+
+            used = draw_hex(atom.submessage, remaining);
+            total_used = bound(total_used, used);
+            _, remaining = cut_top(remaining, used.h);
+
+            display_string := field == null || field.type == .STRING;
+            if display_string {
+                used = draw_text(tprint("\"%\"", atom.submessage.(string)), remaining);
+                total_used = bound(total_used, used);
+                _, remaining = cut_top(remaining, used.h);
+            }
+    }
+
+    return total_used;
+}
+
+draw_fail :: (atom: ProtobufAtom, max_bounds: Rect) -> used: Rect {
+    return draw_hex(atom.failed_view, max_bounds);
+}
+
+
+decompose :: (bytes: []u8, max_bounds: Rect, definition: *ProtoDefinition = null) {
     buf := bytes;
+    bounds := max_bounds;
 
     atom: ProtobufAtom;
     tip: string;
     for :protobuf_atoms atom, range : bytes {
         field: *ProtoField;
+
         if atom.tag_ok {
-            tip = tprint("type(%) %, field number %", atom.wire_type.(int), atom.wire_type, atom.field_number);
             if definition {
                 field = lookup_field(definition, atom.field_number);
-                if field {
-                    tip = tprint("%. Field: % (%)", tip, field.name, field.type_name);
-                }
             }
-            decompose_draw(atom.tag_view, start_position, tip, xx -1);
-        }
-        if atom.value_ok {
-            if #complete atom.wire_type == {
-                case .LEN;
-                    tip = tprint("LEN %", atom.length);
-                    decompose_draw(atom.value_view, start_position, tip, atom.wire_type);
-                    tip = tprint("LEN payload (length=%)", atom.length);
-                    if field && field.type == .STRING {
-                        tip = tprint("%: \"%\"", tip, atom.submessage.(string));
-                    }
-                    decompose_draw(atom.submessage, start_position, tip, atom.wire_type);
-                case .VARINT;
-                    tip = tprint("VARINT value=%  (zigzag: %)", atom.varint, atom.varint_zigzag);
-                    decompose_draw(atom.value_view, start_position, tip, atom.wire_type);
-                case .I64;
-                    tip = tprint("I64 value=%  (float64: %)", atom.I64_int, atom.I64_float);
-                    decompose_draw(atom.value_view, start_position, tip, atom.wire_type);
-                case .I32;
-                    tip = tprint("I32 value=%  (float32: %)", atom.I32_int, atom.I32_float);
-                    decompose_draw(atom.value_view, start_position, tip, atom.wire_type);
-                case .SGROUP;
-                case .EGROUP;
+            used := draw_tag(atom, bounds, field);
+
+            if atom.value_ok {
+                _, bounds_value := cut_left(bounds, used.w + 10*ui_scale);
+                used_value := draw_value(atom, bounds_value, field);
+                used = bound(used, used_value);
+
+                right, left := cut_right(used, used_value.w);
+                boundary := get_rect(right.x-5*ui_scale, right.y, 1, right.h);
+                Simp.immediate_quad(boundary.x, boundary.y, boundary.x+boundary.w, boundary.y+boundary.h, Vector4.{});
             }
+
+            _, bounds = cut_top(bounds, used.h);
         }
 
         if atom.failed_view {
-            decompose_draw(buf, start_position, TIP_FAIL, xx -1);
+            used := draw_fail(atom, bounds);
+            _, bounds = cut_top(bounds, used.h);
         }
+
+        _, bounds = cut_top(bounds, pady()*3);
     }
 }
 
@@ -503,7 +626,7 @@ next_colour :: () -> Vector4 {
 }
 
 init_fonts :: () {
-    pixel_height := cast(int, ui_scale * 24);
+    pixel_height := cast(int, ui_scale * 18);
 
     font_bytes :: #run () -> []u8 {
         contents := read_entire_file("resources/OpenSans-BoldItalic.ttf");
@@ -512,7 +635,8 @@ init_fonts :: () {
     }();
 
     my_font = Simp.get_font_at_size(font_bytes, pixel_height);
-    smol_font = Simp.get_font_at_size(font_bytes, xx (pixel_height*.65));
+    // smol_font = Simp.get_font_at_size(font_bytes, xx (pixel_height*.85));
+    smol_font = Simp.get_font_at_size(font_bytes, xx (pixel_height*1.0));
     assert(my_font != null);
 }
 
@@ -622,7 +746,7 @@ load_project :: (path: string) -> bool {
     }
 
     ok = Deserialize(*project, bytes.([]u8));
-    defer free(bytes);
+    defer FreeContents(*project);
     if !ok {
         log("Failed to deserialize project file '%'", path, flags=.WARNING);
         return false;
@@ -716,7 +840,7 @@ Input :: #import "Input";
 
 #import "Window_Creation";
 
-#import "Basic";
+#import "Basic"()(MEMORY_DEBUGGER=DEBUG_MEMORY);
 #import "Math";
 #import "System";
 #import "String";

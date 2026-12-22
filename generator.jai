@@ -182,6 +182,20 @@ generate_jai :: (p: ProtoFile, protobuf_import := "") -> string {
 }
 
 
+// User string formatting functions
+append :: (sb: *String_Builder, field: ProtoField) {
+    if field.map {
+        print(sb, "map<%, %>", field.map_key, field.map_value);
+    } else {
+        if field.required  append(sb, "required ");
+        if field.repeated  append(sb, "repeated ");
+        append(sb, field.type_name);
+    }
+    append(sb, " ");
+    append(sb, field.name);
+}
+
+
 // -------------
 // You probably won't need functions below here.
 // -------------
