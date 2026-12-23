@@ -1238,18 +1238,18 @@ test_generate :: () {
             message: my.dog.is.wet.v1.MyMessageName;
             // with empty message
             any: google.protobuf.Any_;
-            // Pack(*any, message);
+            Pack(*any, message);
             test_eq(any.type_url, "type.googleapis.com/my.dog.is.wet.v1.MyMessageName");
             test_eq(any.value, u8.[]);
 
             // with a real message
             message.i1 = 5;
-            // Pack(*any, message);
+            Pack(*any, message);
             test_eq(any.type_url, "type.googleapis.com/my.dog.is.wet.v1.MyMessageName");
             test_eq(any.value, u8.[0x08, 0x05]);
 
             submessage: my.dog.is.wet.v1.MyMessageName.SubMessageA;
-            // Pack(*any, submessage);
+            Pack(*any, submessage);
             test_eq(any.type_url, "type.googleapis.com/my.dog.is.wet.v1.MyMessageName.SubMessageA");
             test_eq(any.value, u8.[]);
 

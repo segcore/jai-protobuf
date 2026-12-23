@@ -193,3 +193,14 @@ array_view_equal :: (a: []u8, b: []u8) -> bool {
 field_number_is_valid :: (field_number: int) -> bool {
     return (field_number >= 1 && field_number <= 536870911);
 }
+
+// Generic so that we don't need to have imported google/protobuf/any.proto for this to work
+Pack :: (any: *$ANY/interface google_protobuf_any_interface, message: $M, $protobuf_scope: Scope = #scope_caller) {
+    any.type_url = protobuf_scope.AnyURL(message);
+    any.value = protobuf_scope.Serialize(message);
+}
+
+google_protobuf_any_interface :: struct {
+    type_url: string;
+    value: []u8;
+}
