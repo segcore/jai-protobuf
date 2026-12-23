@@ -539,6 +539,13 @@ generate_jai_for_definitions :: (sb: *String_Builder, set: []ProtoDefinition, de
         }
 
         generate_jai_free_function(sb, definition, dotted_name);
+        if #complete definition.kind == {
+            case .ENUM; #through; // Enums apparently don't work with Google's protobuf, but its easy to support so why not do it?
+            case .MESSAGE;
+                print(sb, "AnyURL :: (#discard m: %1) -> string { return \"type.googleapis.com/%1\"; }\n", dotted_name);
+            case .ONE_OF;
+        }
+        append(sb, "\n");
     }
 }
 

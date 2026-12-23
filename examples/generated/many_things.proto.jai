@@ -55,6 +55,8 @@ Deserialize :: (enum_value: *MyEnum, bytes: []u8) -> ok: bool, used: s64 {
     return true, used;
 }
 FreeContents :: inline (message: *MyEnum) {}
+AnyURL :: (#discard m: MyEnum) -> string { return "type.googleapis.com/MyEnum"; }
+
 Serialize :: (message: SimpleHolder, output: []u8, index: s64, field_number := -1, force := false) -> index: s64 {
     default: SimpleHolder;
     start_index := index;
@@ -87,6 +89,8 @@ Deserialize :: (message: *SimpleHolder, bytes: []u8) -> ok: bool, used: s64 = 0 
     return true, bytes.count;
 }
 FreeContents :: inline (message: *SimpleHolder) {}
+AnyURL :: (#discard m: SimpleHolder) -> string { return "type.googleapis.com/SimpleHolder"; }
+
 Serialize :: (enum_value: ManyThings.SubType, output: []u8, index: s64, field_number := -1, force := false) -> index: s64 {
     value := cast,no_check(u64, enum_value);
     if force || value != 0  index = encode_VARINT(output, index, value, field_number);
@@ -101,6 +105,8 @@ Deserialize :: (enum_value: *ManyThings.SubType, bytes: []u8) -> ok: bool, used:
     return true, used;
 }
 FreeContents :: inline (message: *ManyThings.SubType) {}
+AnyURL :: (#discard m: ManyThings.SubType) -> string { return "type.googleapis.com/ManyThings.SubType"; }
+
 Serialize :: (message: ManyThings, output: []u8, index: s64, field_number := -1, force := false) -> index: s64 {
     default: ManyThings;
     start_index := index;
@@ -169,3 +175,5 @@ FreeContents :: (message: *ManyThings) {
     FreeContents(*message.subtype_value);
     deinit(*message.name_mapping); message.name_mapping = .{};
 }
+AnyURL :: (#discard m: ManyThings) -> string { return "type.googleapis.com/ManyThings"; }
+

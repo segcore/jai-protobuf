@@ -340,6 +340,15 @@ message OneOf {
 }
 END;
 
+GOOGLE_PROTOBUF_ANY_FILE_CONTENTS :: #string END
+syntax = "proto3";
+package google.protobuf;
+message Any {
+  string type_url = 1;
+  bytes value = 2;
+}
+END;
+
 test_parse :: () {
     p: ProtoFile;
     p = parse_proto_text(ProtoBasic1);
@@ -1190,6 +1199,64 @@ test_generate :: () {
             as_bytes := Serialize(message);
             test_eq(as_bytes, u8.[]);
 
+        }
+    }
+
+    { // Test google.protobuf.Any packing, URLs, encoding...
+        // @cleanup: maybe there should be an easier way to do this.
+        jai_code :: #run () -> string {
+            set: ProtoFileSet;
+            file1 := parse_proto_text(#string END
+                package my.dog.is.wet.v1;
+                message MyMessageName {
+                    int32 i1 = 1;
+                    SubMessageA sub = 2;
+
+                    message SubMessageA {
+                        float floater = 5;
+                    }
+                }
+
+                enum MyEnum {
+                    MYENUM_X = 1;
+                    MYENUM_Y = 2;
+                }
+            END);
+            file2 := parse_proto_text(GOOGLE_PROTOBUF_ANY_FILE_CONTENTS);
+            add_proto_tree_file(*set, file1);
+            add_proto_tree_file(*set, file2);
+            return generate_jai(*set);
+        }();
+
+        #if PRINT_GENERATED_CODE { print("%\n\n", jai_code); }
+        else {
+            #insert jai_code;
+
+            test_eq(AnyURL(my.dog.is.wet.v1.MyMessageName.{}), "type.googleapis.com/my.dog.is.wet.v1.MyMessageName");
+            test_eq(AnyURL(my.dog.is.wet.v1.MyMessageName.SubMessageA.{}), "type.googleapis.com/my.dog.is.wet.v1.MyMessageName.SubMessageA");
+
+            message: my.dog.is.wet.v1.MyMessageName;
+            // with empty message
+            any: google.protobuf.Any_;
+            // Pack(*any, message);
+            test_eq(any.type_url, "type.googleapis.com/my.dog.is.wet.v1.MyMessageName");
+            test_eq(any.value, u8.[]);
+
+            // with a real message
+            message.i1 = 5;
+            // Pack(*any, message);
+            test_eq(any.type_url, "type.googleapis.com/my.dog.is.wet.v1.MyMessageName");
+            test_eq(any.value, u8.[0x08, 0x05]);
+
+            submessage: my.dog.is.wet.v1.MyMessageName.SubMessageA;
+            // Pack(*any, submessage);
+            test_eq(any.type_url, "type.googleapis.com/my.dog.is.wet.v1.MyMessageName.SubMessageA");
+            test_eq(any.value, u8.[]);
+
+            // With an enum. Apparently google's C++ version doesn't support it, so not as important.
+            // our Pack function does not currently work with an enum, but the string is made.
+            my_enum_value: my.dog.is.wet.v1.MyEnum = .MYENUM_Y;
+            test_eq(AnyURL(my_enum_value), "type.googleapis.com/my.dog.is.wet.v1.MyEnum");
         }
     }
 
