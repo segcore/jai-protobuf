@@ -1,6 +1,7 @@
 #import,dir "..";
 
 DEBUG_MEMORY :: true;
+DEBUG_LAYOUT :: false;
 
 KB :: 1024;
 MB :: 1024 * KB;
@@ -48,6 +49,12 @@ THEME_NAMES : [THEME_COUNT] string : .[
 ];
 
 
+TextStatus :: enum {
+    NORMAL;
+    GOOD;
+    BAD;
+    VERBOSE;
+}
 
 my_window: Window_Type;
 window_width  : s32 = 1920;
@@ -116,11 +123,11 @@ main :: () {
     // Actual render size in pixels can be different from the window dimensions we specified above (for example on high-resolution displays on macOS/iOS).
     window_width, window_height = Simp.get_render_dimensions(my_window);
 
+    load_project(PROJECT_FILE);
+
     Simp.set_render_target(my_window, .LEFT_HANDED);
     init_fonts();
     ui_init();
-
-    load_project(PROJECT_FILE);
 
     quit := false;
     while !quit {
@@ -360,7 +367,9 @@ draw_decode :: (bounds: Rect) {
         // r.y += r.h;
 
         _, main_bounds := cut_top(bounds, label_bounds.h);
-        decompose(binary.bytes, main_bounds, get_selected_definition());
+        resolve_stack: [..]*ProtoDefinition;
+        resolve_stack.allocator = temp;
+        decompose(binary.bytes, main_bounds, *get_selected_proto().primary, *resolve_stack, get_selected_definition());
     }
 }
 
@@ -389,26 +398,33 @@ draw_footer :: (bounds: Rect) {
 
 draw_hex :: (bytes: []u8, location: Rect) -> Rect {
     text := to_hex(bytes);
-    return draw_text(text, location, true);
+    return draw_text(text, location, background=next_colour());
 }
 
-draw_text :: (text: string, location: Rect, hex: bool = false) -> used: Rect {
+draw_text :: (text: string, location: Rect, status := TextStatus.NORMAL, background := Vector4.{}) -> used: Rect {
     width := Simp.prepare_text(smol_font, text);
 
     used := location;
     used.w = xx width;
     used.h = xx smol_font.character_height;
 
-    if hex {
-        // Coloured rectangle
-        colour := next_colour();
+    if background.w != 0 {
         rect_position := used;
         rect_position.x -= smol_font.em_width * 0.1;
-        rounded_rectangle(rect_position, theme.button_theme.rectangle_shape, colour, theme.button_theme.frame_color);
+        rounded_rectangle(rect_position, theme.button_theme.rectangle_shape, background, theme.button_theme.frame_color);
     }
 
     theme_override := theme.label_theme;
     theme_override.alignment = .Center;
+    if #complete status == {
+        case .NORMAL;
+        case .GOOD;
+            theme_override.text_color = lerp(theme_override.text_color, Vector4.{1.0, 1.0, 0.0, 0.0}, 0.1);
+        case .BAD;
+            theme_override.text_color = lerp(theme_override.text_color, Vector4.{1.0, 0.0, 0.0, 1.0}, 0.5);
+        case .VERBOSE;
+            theme_override.text_color = lerp(theme_override.text_color, theme.background_color, 0.5);
+    }
     label_from_prepared_text(used, smol_font, *theme_override, do_scissor=false);
 
     return used;
@@ -426,15 +442,15 @@ draw_tag :: (atom: ProtobufAtom, max_bounds: Rect, field: *ProtoField) -> used: 
     total_used = bound(total_used, used);
     _, remaining = cut_top(remaining, used.h);
 
-    used = draw_text(tprint("% | %", binary_field_number, binary_wire_type), remaining);
+    used = draw_text(tprint("% | %", binary_field_number, binary_wire_type), remaining, .VERBOSE);
     total_used = bound(total_used, used);
     _, remaining = cut_top(remaining, used.h);
 
-    used = draw_text(tprint("%: field %", binary_field_number, atom.field_number), remaining);
+    used = draw_text(tprint("%: field %", binary_field_number, atom.field_number), remaining, .VERBOSE);
     total_used = bound(total_used, used);
     _, remaining = cut_top(remaining, used.h);
 
-    used = draw_text(tprint("%: wire type: %", binary_wire_type, atom.wire_type), remaining);
+    used = draw_text(tprint("%: wire type: %", binary_wire_type, atom.wire_type), remaining, .VERBOSE);
     total_used = bound(total_used, used);
     _, remaining = cut_top(remaining, used.h);
 
@@ -442,7 +458,7 @@ draw_tag :: (atom: ProtobufAtom, max_bounds: Rect, field: *ProtoField) -> used: 
         field_wire_type := wire_type_for(field.type);
         type_match := field_wire_type == atom.wire_type || (atom.wire_type == .LEN && field.repeated);
         if !type_match {
-            used = draw_text(tprint("*** Wire type mismatch. Expect % ***", field_wire_type), remaining);
+            used = draw_text(tprint("*** Wire type mismatch. Expect % ***", field_wire_type), remaining, .BAD);
             total_used = bound(total_used, used);
             _, remaining = cut_top(remaining, used.h);
         }
@@ -452,7 +468,7 @@ draw_tag :: (atom: ProtobufAtom, max_bounds: Rect, field: *ProtoField) -> used: 
         append(*sb, field.*,, temp);
         append(*sb, "]");
 
-        used = draw_text(builder_to_string(*sb), remaining);
+        used = draw_text(builder_to_string(*sb), remaining, .GOOD);
         total_used = bound(total_used, used);
         _, remaining = cut_top(remaining, used.h);
     }
@@ -464,6 +480,7 @@ draw_value :: (atom: ProtobufAtom, max_bounds: Rect, field: *ProtoField) -> used
     used: Rect;
     total_used: Rect = get_rect(max_bounds.x, max_bounds.y, 0, 0);
     remaining := max_bounds;
+    status: TextStatus = .NORMAL;
 
     if #complete atom.wire_type == {
         case .VARINT;
@@ -471,11 +488,13 @@ draw_value :: (atom: ProtobufAtom, max_bounds: Rect, field: *ProtoField) -> used
             total_used = bound(total_used, used);
             _, remaining = cut_top(remaining, used.h);
 
-            used = draw_text(tprint("%", atom.varint), remaining);
+            if field status = ifx !should_zigzag(field.type) then .GOOD else .VERBOSE;
+            used = draw_text(tprint("%", atom.varint), remaining, status);
             total_used = bound(total_used, used);
             _, remaining = cut_top(remaining, used.h);
 
-            used = draw_text(tprint("% (zig-zag)", atom.varint_zigzag), remaining);
+            if field status = ifx should_zigzag(field.type) then .GOOD else .VERBOSE;
+            used = draw_text(tprint("% (zig-zag)", atom.varint_zigzag), remaining, status);
             total_used = bound(total_used, used);
             _, remaining = cut_top(remaining, used.h);
         case .I64;
@@ -483,11 +502,13 @@ draw_value :: (atom: ProtobufAtom, max_bounds: Rect, field: *ProtoField) -> used
             total_used = bound(total_used, used);
             _, remaining = cut_top(remaining, used.h);
 
-            used = draw_text(tprint("int64: %", atom.I64_int), remaining);
+            if field status = ifx (field.type != .DOUBLE) then .GOOD else .VERBOSE;
+            used = draw_text(tprint("int64: %", atom.I64_int), remaining, status);
             total_used = bound(total_used, used);
             _, remaining = cut_top(remaining, used.h);
 
-            used = draw_text(tprint("double: %", atom.I64_float), remaining);
+            if field status = ifx (field.type == .DOUBLE) then .GOOD else .VERBOSE;
+            used = draw_text(tprint("double: %", atom.I64_float), remaining, status);
             total_used = bound(total_used, used);
             _, remaining = cut_top(remaining, used.h);
         case .I32;
@@ -495,11 +516,13 @@ draw_value :: (atom: ProtobufAtom, max_bounds: Rect, field: *ProtoField) -> used
             total_used = bound(total_used, used);
             _, remaining = cut_top(remaining, used.h);
 
-            used = draw_text(tprint("int32: %", atom.I32_int), remaining);
+            if field status = ifx (field.type != .FLOAT) then .GOOD else .VERBOSE;
+            used = draw_text(tprint("int32: %", atom.I32_int), remaining, status);
             total_used = bound(total_used, used);
             _, remaining = cut_top(remaining, used.h);
 
-            used = draw_text(tprint("float: %", atom.I32_float), remaining);
+            if field status = ifx (field.type == .FLOAT) then .GOOD else .VERBOSE;
+            used = draw_text(tprint("float: %", atom.I32_float), remaining, status);
             total_used = bound(total_used, used);
             _, remaining = cut_top(remaining, used.h);
         case .SGROUP; // nothing
@@ -509,7 +532,7 @@ draw_value :: (atom: ProtobufAtom, max_bounds: Rect, field: *ProtoField) -> used
             total_used = bound(total_used, used);
             _, remaining = cut_top(remaining, used.h);
 
-            used = draw_text(tprint("% bytes", atom.submessage.count), remaining);
+            used = draw_text(tprint("% bytes", atom.length), remaining);
             total_used = bound(total_used, used);
             _, remaining = cut_top(remaining, used.h);
 
@@ -519,7 +542,8 @@ draw_value :: (atom: ProtobufAtom, max_bounds: Rect, field: *ProtoField) -> used
 
             display_string := field == null || field.type == .STRING;
             if display_string {
-                used = draw_text(tprint("\"%\"", atom.submessage.(string)), remaining);
+                status = ifx field then .GOOD else .NORMAL;
+                used = draw_text(tprint("\"%\"", atom.submessage.(string)), remaining, status);
                 total_used = bound(total_used, used);
                 _, remaining = cut_top(remaining, used.h);
             }
@@ -533,7 +557,7 @@ draw_fail :: (atom: ProtobufAtom, max_bounds: Rect) -> used: Rect {
 }
 
 
-decompose :: (bytes: []u8, max_bounds: Rect, definition: *ProtoDefinition = null) {
+decompose :: (bytes: []u8, max_bounds: Rect, proto_file: *ProtoFile, resolve_stack: *[..]*ProtoDefinition, definition: *ProtoDefinition = null) -> Rect {
     buf := bytes;
     bounds := max_bounds;
 
@@ -547,15 +571,32 @@ decompose :: (bytes: []u8, max_bounds: Rect, definition: *ProtoDefinition = null
                 field = lookup_field(definition, atom.field_number);
             }
             used := draw_tag(atom, bounds, field);
+            debug_rect(used);
 
             if atom.value_ok {
                 _, bounds_value := cut_left(bounds, used.w + 10*ui_scale);
                 used_value := draw_value(atom, bounds_value, field);
                 used = bound(used, used_value);
+                debug_rect(used);
 
                 right, left := cut_right(used, used_value.w);
                 boundary := get_rect(right.x-5*ui_scale, right.y, 1, right.h);
                 Simp.immediate_quad(boundary.x, boundary.y, boundary.x+boundary.w, boundary.y+boundary.h, Vector4.{});
+
+                descend_into_message := atom.wire_type == .LEN;
+                descend_into_message &&= field == null || field.type == .MESSAGE;
+                if descend_into_message {
+                    _, bounds = cut_top(bounds, used.h);
+
+                    ok := field && resolve_definition(proto_file, resolve_stack, field.type_name);
+                    child_definition := ifx ok then peek(resolve_stack.*);
+                    child_bounds := bounds;
+                    child_bounds.x += 20;
+                    child_bounds.w -= 20;
+                    child_bounds = decompose(atom.submessage, child_bounds, proto_file, resolve_stack, child_definition);
+                    used = get_rect(bounds.x, bounds.y, child_bounds.w, child_bounds.y - bounds.y);
+                    debug_rect(used);
+                }
             }
 
             _, bounds = cut_top(bounds, used.h);
@@ -567,17 +608,36 @@ decompose :: (bytes: []u8, max_bounds: Rect, definition: *ProtoDefinition = null
         }
 
         _, bounds = cut_top(bounds, pady()*3);
+
+        // Don't keep rendering off-screen
+        if bounds.h < 0 {
+            break;
+        }
+    }
+
+    return bounds;
+}
+
+debug_rect :: (r: Rect) {
+    #if DEBUG_LAYOUT {
+        red :: Vector4.{1.0, 0, 0, 1.0};
+        Simp.immediate_quad(r.x    , r.y    , r.x    +1, r.y+r.h+1, red);
+        Simp.immediate_quad(r.x+r.w, r.y    , r.x+r.w+1, r.y+r.h+1, red);
+        Simp.immediate_quad(r.x    , r.y    , r.x+r.w+1, r.y    +1, red);
+        Simp.immediate_quad(r.x+r.w, r.y+r.h, r.x    +1, r.y+r.h+1, red);
     }
 }
 
 get_selected_binary :: () -> *FileData {
-    if selected_binary_int >= 1 && selected_binary_int <= list_binary.count {
+    selected_binary_int = min(selected_binary_int, xx list_binary.count);
+    if selected_binary_int >= 1 {
         return *list_binary[selected_binary_int - 1];
     }
     return null;
 }
 
 get_selected_proto :: () -> *FileProto {
+    selected_proto_int = min(selected_proto_int, xx list_proto.count);
     if selected_proto_int >= 1 && selected_proto_int <= list_proto.count {
         return *list_proto[selected_proto_int - 1];
     }
@@ -586,6 +646,7 @@ get_selected_proto :: () -> *FileProto {
 
 get_selected_definition :: () -> *ProtoDefinition {
     proto := get_selected_proto();
+    if proto && selected_proto_definition_int >= proto.primary.definitions.count  selected_proto_definition_int = 0;
     if proto && selected_proto_definition_int >= 0 && selected_proto_definition_int < proto.primary.definitions.count {
         i := 0;
         for* proto.primary.definitions {
@@ -621,7 +682,7 @@ next_colour :: () -> Vector4 {
     sat := 1.0;
     value := 1.0;
     r, g, b := hsv_to_rgb(hue, sat, value);
-    result: Vector4 = .{r, g, b, 0.5};
+    result: Vector4 = .{r, g, b, 0.4};
     return result;
 }
 
