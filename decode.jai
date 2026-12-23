@@ -184,7 +184,7 @@ decode_atom :: (buf: *[]u8) -> ProtobufAtom {
 }
 
 // `for_expansion` which returns successive protobuf atoms until the buffer is exhausted
-protobuf_atoms :: (bytes: *[]u8, body: Code, flags: For_Flags) #expand {
+protobuf_atoms :: (bytes: *[]u8, body: Code, flags: For_Flags, iterators: Scope, body_scope: Scope) #expand {
     #assert (flags & .POINTER) == 0;
     #assert (flags & .REVERSE) == 0;
 
@@ -194,11 +194,12 @@ protobuf_atoms :: (bytes: *[]u8, body: Code, flags: For_Flags) #expand {
     while buf.count > 0 {
         atom := decode_atom(*buf);
 
-        `it := atom;
-        `it_index := atom_count;
+        it := atom;
+        it_index := atom_count;
         atom_count += 1;
 
-        #insert body;
+        #scope_bind(iterators)(it, it_index);
+        #insert,scope(body_scope) body;
     }
 }
 

@@ -992,14 +992,15 @@ indent_str :: (indent_level: int) -> string {
 
 
 // For expansion picking only one_ofs. Usage: "for :one_ofs xxx"
-one_ofs :: (list: *[]ProtoDefinition, body: Code, flags: For_Flags) #expand {
+one_ofs :: (list: *[]ProtoDefinition, body: Code, flags: For_Flags, iterators: Scope, body_scope: Scope) #expand {
     for *=cast(bool, flags & .POINTER), <=cast(bool, flags & .REVERSE)  raw_it, raw_index : list.* {
         if raw_it.kind != .ONE_OF then continue;
 
-        `it := raw_it;
-        `it_index := raw_index;
+        it := raw_it;
+        it_index := raw_index;
 
-        #insert body;
+        #scope_bind(iterators)(it, it_index);
+        #insert,scope(body_scope) body;
     }
 }
 
